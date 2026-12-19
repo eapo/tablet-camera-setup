@@ -417,14 +417,17 @@ for ($i = 0; $i -lt 8; $i++) {
     $focusLine = $probe | Where-Object { $_ -match 'mResumedActivity' } | Select-Object -First 1
     $focusText = "$focusLine".Trim()
     $lockLine = $probe | Where-Object { $_ -match 'cam:screen' } | Select-Object -First 1
-    if ($focusText -match 'org\.videolan\.vlc' -and $lockLine) {
+    $shortcutFront = $focusText -match 'cam\.shortcut/\.Open'
+    $vlcFront = $focusText -match 'org\.videolan\.vlc'
+    # A locked screen draws the stream in the shortcut. An unlocked screen hands it to VLC.
+    if ($shortcutFront -or ($vlcFront -and $lockLine)) {
         $playing = $true
         break
     }
 }
 
 if (-not $playing) {
-    Fail "VLC did not stay in front with the screen held. Front activity: $focusText. On the tablet, tap the Camera icon. Address: $url"
+    Fail "The camera picture did not stay in front. Front activity: $focusText. On the tablet, tap the Camera icon. Address: $url"
 }
 
 Write-Host ""
@@ -435,8 +438,11 @@ Write-Host "Home or Back releases it, and the tablet uses its normal sleep timer
 Write-Host "Next time, tap the Camera icon. Run this wizard again when the address changes."
 if ($tabletIp -and $LocalToken) {
     Write-Host ""
-    Write-Host "From the other phone, Automation action Make an HTTP request:"
-    Write-Host "  http://${tabletIp}:8766/$LocalToken"
+    Write-Host "From the other phone, Automation action Trigger a URL:"
+    Write-Host "  Method: GET"
+    Write-Host "  URL to trigger: http://${tabletIp}:8766/$LocalToken"
+    Write-Host "  Leave the user, the password, and every parameter row empty."
+    Write-Host "  POST does not wake the tablet. Run script does not either."
     Write-Host "That address is also in $noteDir\trigger.txt on this PC."
     Write-Host "Wireless adb, until the tablet reboots:"
     Write-Host "  adb connect ${tabletIp}:5555"

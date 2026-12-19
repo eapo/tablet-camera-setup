@@ -48,13 +48,13 @@ Setup.bat -Serial ABCDEF -Yes -Ip 192.168.1.10 -StreamPath /stream
 7. Writes the RTSP address to `/sdcard/camera/stream.txt` and a wake token to `/sdcard/camera/token.txt`.
 8. Asks the tablet to keep Wi-Fi connected while the screen is off.
 9. Turns on wireless adb until the next reboot, when this PC is connected by USB.
-10. Opens the Camera shortcut and checks that VLC is in front and the screen lock `cam:screen` is held.
+10. Opens the Camera shortcut. Success is the shortcut in front when the lock screen is up, or VLC in front with the screen lock `cam:screen` held when the tablet is unlocked.
 
 The shortcut reads one line from `stream.txt`. The line has to start with `rtsp://`. When the file is missing or the line is unusable, the shortcut closes without opening a stream. A second open stops the player first, then starts it again, so the picture is created on a fresh surface. When the lock screen is up, the shortcut draws the stream in its own window, in front of the lock. Leaving that picture puts the lock back.
 
 ## From another phone
 
-Automation (`com.jens.automation2`) can use the action **Make an HTTP request**. Point it at the address the wizard prints. The shortcut listens on port `8766` and wakes the screen only when the path matches the token in `/sdcard/camera/token.txt`. The listener starts at boot.
+Automation (`com.jens.automation2`) uses the action **Trigger a URL**. Choose **GET**. Paste the whole address the wizard prints into **URL to trigger**. Leave the user name, the password, and every parameter name/value row empty. **POST** and **Run script or executable** do not wake the tablet. The shortcut listens on port `8766` and wakes the screen only when the path matches the token in `/sdcard/camera/token.txt`. The listener starts at boot.
 
 The same wizard prints an `adb connect` command. That connection drops when the tablet reboots. The HTTP request does not. The token and the tablet address stay in the gitignored `devices` folder and in `local-defaults.ps1`. They are not part of this repository.
 
