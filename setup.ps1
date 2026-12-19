@@ -1,0 +1,298 @@
+# Offline wizard. Uses only the files shipped in this folder.
+# No downloads, no package managers, no model calls.
+
+param(
+    [switch]$Yes,
+    [switch]$Force,
+    [string]$Serial = "",
+    [string]$Ip = "",
+    [string]$StreamPath = "",
+    [int]$Port = 554,
+    [string]$User = "",
+    [string]$Password = ""
+)
+
+$ErrorActionPreference = "Continue"
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Adb = Join-Path $Root "vendor\platform-tools\adb.exe"
+$VlcApk = Join-Path $Root "vendor\vlc\org.videolan.vlc.apk"
+$CameraApk = Join-Path $Root "app\Camera.apk"
+$LocalIp = ""
+$LocalStreamPath = ""
+$defaultsFile = Join-Path $Root "local-defaults.ps1"
+if (Test-Path -LiteralPath $defaultsFile) {
+    . $defaultsFile
+}
+if (-not $PSBoundParameters.ContainsKey("Ip") -and $LocalIp) { $Ip = "$LocalIp".Trim() }
+if (-not $PSBoundParameters.ContainsKey("StreamPath") -and $LocalStreamPath) { $StreamPath = "$LocalStreamPath".Trim() }
+
+function Fail([string]$Message) {
+    Write-Host ""
+    Write-Host "Setup failed: $Message"
+    exit 1
+}
+
+function Ask-Value([string]$Prompt, [string]$Default) {
+    if ($Yes) { return $Default }
+    $entered = Read-Host "$Prompt [$Default]"
+    if ([string]::IsNullOrWhiteSpace($entered)) { return $Default }
+    return $entered.Trim()
+}
+
+function Ask-YesNo([string]$Prompt) {
+    $entered = Read-Host "$Prompt [y/N]"
+    return $entered -match '^(y|yes)$'
+}
+
+function Confirm-OrStop([string]$Reason) {
+    Write-Host $Reason
+    if ($Force) {
+        Write-Host "Continuing because -Force was set."
+        return
+    }
+    if ($Yes) {
+        Fail "$Reason Re-run with -Force to continue anyway."
+    }
+    if (-not (Ask-YesNo "Continue anyway?")) {
+        Fail "Stopped."
+    }
+}
+
+function Adb-Lines {
+    param([Parameter(Mandatory = $true)][object[]]$Cmd)
+    $out = & $Adb @Cmd 2>&1
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($item in @($out)) {
+        if ($null -ne $item) { $lines.Add("$item") }
+    }
+    # One array object, so a single line of adb output is not flattened away.
+    return ,$lines.ToArray()
+}
+
+if ($PSVersionTable.PSVersion.Major -lt 5) {
+    Fail "PowerShell 5 or newer is required."
+}
+foreach ($pair in @(
+        @($Adb, "Bundled adb is missing"),
+        @($VlcApk, "Bundled VLC is missing"),
+        @($CameraApk, "Camera.apk is missing. On a PC with the Android SDK, run build-app.ps1, then copy app\Camera.apk here.")
+    )) {
+    if (-not (Test-Path -LiteralPath $pair[0])) {
+        Fail "$($pair[1]): $($pair[0])"
+    }
+}
+
+Write-Host "Tablet camera setup"
+Write-Host "Uses only the files in this folder."
+Write-Host ""
+
+$start = Adb-Lines -Cmd @('start-server')
+if ($LASTEXITCODE -ne 0) {
+    Fail "Could not start the bundled adb server."
+}
+
+function Get-DeviceRows {
+    $rows = New-Object System.Collections.Generic.List[object]
+    $lines = Adb-Lines -Cmd @('devices')
+    foreach ($line in $lines) {
+        $trimmed = $line.Trim()
+        if ($trimmed -match '^(\S+)\s+(device|unauthorized|offline)$') {
+            $rows.Add([pscustomobject]@{ Serial = $Matches[1]; State = $Matches[2] })
+        }
+    }
+    return $rows
+}
+
+$rows = @(Get-DeviceRows)
+$readyNow = @($rows | Where-Object { $_.State -eq "device" })
+$offlineNow = @($rows | Where-Object { $_.State -eq "offline" })
+if ($readyNow.Count -eq 0 -and $offlineNow.Count -gt 0) {
+    Write-Host "The tablet is offline to adb. Restarting the bundled adb server."
+    Write-Host "Other programs using adb will disconnect until they start again."
+    Adb-Lines -Cmd @('kill-server') | Out-Null
+    Adb-Lines -Cmd @('start-server') | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "Could not restart adb." }
+    Start-Sleep -Seconds 2
+}
+
+$deadline = (Get-Date).AddSeconds(40)
+$ready = @()
+while ($true) {
+    $rows = @(Get-DeviceRows)
+    $ready = @($rows | Where-Object { $_.State -eq "device" })
+    $pending = @($rows | Where-Object { $_.State -eq "unauthorized" })
+    if ($ready.Count -gt 0) { break }
+    if ($pending.Count -gt 0) {
+        Write-Host "On the tablet, tap Allow for USB debugging."
+    } else {
+        Write-Host "Waiting for a tablet with USB debugging turned on."
+    }
+    if ((Get-Date) -gt $deadline) {
+        Fail "No tablet reached the device state. Plug it in, unlock it, and allow USB debugging."
+    }
+    Start-Sleep -Seconds 2
+}
+
+$chosen = $null
+if ($Serial) {
+    $chosen = $ready | Where-Object { $_.Serial -eq $Serial } | Select-Object -First 1
+    if (-not $chosen) { Fail "Serial $Serial is not connected and authorized." }
+} elseif ($ready.Count -eq 1) {
+    $chosen = $ready[0]
+} elseif ($Yes) {
+    $list = ($ready | ForEach-Object { $_.Serial }) -join ", "
+    Fail "More than one tablet is connected ($list). Re-run with -Serial."
+} else {
+    Write-Host "Connected tablets:"
+    for ($i = 0; $i -lt $ready.Count; $i++) {
+        Write-Host ("  {0}. {1}" -f ($i + 1), $ready[$i].Serial)
+    }
+    $pick = Read-Host "Number"
+    $n = 0
+    if (-not [int]::TryParse($pick, [ref]$n) -or $n -lt 1 -or $n -gt $ready.Count) {
+        Fail "That was not a tablet number."
+    }
+    $chosen = $ready[$n - 1]
+}
+$serial = $chosen.Serial
+
+function Prop([string]$Name) {
+    $lines = Adb-Lines -Cmd @('-s', $serial, 'shell', 'getprop', $Name)
+    $text = @($lines | Where-Object {
+        $t = "$_".Trim()
+        $t -and $t -notmatch '^\* daemon'
+    } | Select-Object -Last 1)
+    return ("$text").Trim()
+}
+
+$model = Prop "ro.product.model"
+$release = Prop "ro.build.version.release"
+$sdkText = Prop "ro.build.version.sdk"
+$abi = Prop "ro.product.cpu.abi"
+$sdk = 0
+[void][int]::TryParse($sdkText, [ref]$sdk)
+
+Write-Host ""
+Write-Host "Tablet"
+Write-Host "  serial   $serial"
+Write-Host "  model    $model"
+Write-Host "  android  $release (sdk $sdkText)"
+Write-Host "  abi      $abi"
+Write-Host ""
+
+if ($abi -ne "armeabi-v7a") {
+    Confirm-OrStop "The VLC build in this folder is armeabi-v7a. This tablet reports $abi."
+}
+if ($sdk -gt 0 -and $sdk -lt 19) {
+    Confirm-OrStop "Camera.apk needs Android 4.4 (API 19) or newer. This tablet reports API $sdk."
+}
+
+$Ip = Ask-Value "Camera IP address" $Ip
+$StreamPath = Ask-Value "RTSP path" $StreamPath
+$User = Ask-Value "Camera user name, or leave empty for an open stream" $User
+if ($User -and -not $Yes) {
+    $Password = Ask-Value "Camera password" $Password
+}
+
+$Ip = $Ip.Trim()
+$StreamPath = $StreamPath.Trim()
+if ([string]::IsNullOrWhiteSpace($StreamPath)) {
+    Fail "Enter the RTSP path."
+}
+if ($Ip -notmatch '^[A-Za-z0-9.\-]+$') {
+    Fail "Enter the camera address as a hostname or an IPv4 address."
+}
+if ($Port -lt 1 -or $Port -gt 65535) {
+    Fail "Port must be from 1 to 65535."
+}
+if ($StreamPath -notmatch '^/') { $StreamPath = "/$StreamPath" }
+if ($StreamPath -match '[\s@]') {
+    Fail "The stream path cannot contain spaces or @."
+}
+
+$auth = ""
+if ($User) {
+    $auth = ([uri]::EscapeDataString($User)) + ":" + ([uri]::EscapeDataString($Password)) + "@"
+}
+$url = "rtsp://$auth${Ip}:$Port$StreamPath"
+
+Write-Host ""
+Write-Host "Stream"
+Write-Host "  $url"
+Write-Host ""
+Write-Host "Checking that the tablet can reach $Ip ..."
+$pingLines = Adb-Lines -Cmd @('-s', $serial, 'shell', 'ping', '-c', '1', '-W', '2', $Ip)
+$pingOut = ($pingLines -join "`n")
+Write-Host $pingOut
+$received = $null
+if ($pingOut -match '(\d+)\s+packets\s+received') {
+    $received = [int]$Matches[1]
+} elseif ($pingOut -match '(\d+)\s+received') {
+    $received = [int]$Matches[1]
+}
+if ($received -ne 1) {
+    Confirm-OrStop "The tablet did not get a ping reply from $Ip."
+}
+
+$vlcLines = Adb-Lines -Cmd @('-s', $serial, 'shell', 'pm', 'path', 'org.videolan.vlc')
+$vlcPath = (($vlcLines | Where-Object { $_ -match '^package:' } | Select-Object -First 1) + "").Trim()
+if ([string]::IsNullOrWhiteSpace($vlcPath)) {
+    Write-Host "Installing VLC from vendor\vlc. This can take a minute."
+    $installVlc = Adb-Lines -Cmd @('-s', $serial, 'install', '-r', '--no-streaming', $VlcApk)
+    $installVlc | ForEach-Object { Write-Host $_ }
+    if ($LASTEXITCODE -ne 0) { Fail "VLC install failed." }
+} else {
+    Write-Host "VLC is already installed ($vlcPath). Leaving that copy in place."
+}
+
+Write-Host "Installing the Camera shortcut."
+$installCam = Adb-Lines -Cmd @('-s', $serial, 'install', '-r', '--no-streaming', $CameraApk)
+$installCam | ForEach-Object { Write-Host $_ }
+if ($LASTEXITCODE -ne 0) {
+    Fail "Camera install failed. If an older copy was signed with a different key, uninstall that copy on the tablet and run setup again."
+}
+
+$noteDir = Join-Path $Root "devices\$serial"
+New-Item -ItemType Directory -Force -Path $noteDir | Out-Null
+$localStream = Join-Path $noteDir "stream.txt"
+$utf8 = New-Object System.Text.UTF8Encoding $false
+[System.IO.File]::WriteAllText($localStream, $url + "`n", $utf8)
+$deviceTxt = "serial=$serial`r`nmodel=$model`r`nandroid=$release`r`nsdk=$sdkText`r`nabi=$abi`r`nstream=$url`r`n"
+[System.IO.File]::WriteAllText((Join-Path $noteDir "device.txt"), $deviceTxt, $utf8)
+
+Adb-Lines -Cmd @('-s', $serial, 'shell', 'mkdir', '/sdcard/camera') | Out-Null
+$push = Adb-Lines -Cmd @('-s', $serial, 'push', $localStream, '/sdcard/camera/stream.txt')
+$push | ForEach-Object { Write-Host $_ }
+if ($LASTEXITCODE -ne 0) { Fail "Could not copy the stream address onto the tablet." }
+
+Write-Host "Opening the stream."
+$launch = Adb-Lines -Cmd @('-s', $serial, 'shell', 'am', 'start', '-n', 'cam.shortcut/.Open')
+$launch | ForEach-Object { Write-Host $_ }
+if ($LASTEXITCODE -ne 0) { Fail "Could not start the Camera app." }
+
+$playing = $false
+$focusText = ""
+$probeCmd = 'dumpsys activity activities | grep mResumedActivity; dumpsys power | grep cam:screen'
+for ($i = 0; $i -lt 8; $i++) {
+    Start-Sleep -Seconds 2
+    $probe = Adb-Lines -Cmd @('-s', $serial, 'shell', $probeCmd)
+    $focusLine = $probe | Where-Object { $_ -match 'mResumedActivity' } | Select-Object -First 1
+    $focusText = "$focusLine".Trim()
+    $lockLine = $probe | Where-Object { $_ -match 'cam:screen' } | Select-Object -First 1
+    if ($focusText -match 'org\.videolan\.vlc' -and $lockLine) {
+        $playing = $true
+        break
+    }
+}
+
+if (-not $playing) {
+    Fail "VLC did not stay in front with the screen held. Front activity: $focusText. On the tablet, tap the Camera icon. Address: $url"
+}
+
+Write-Host ""
+Write-Host "The camera is on screen."
+Write-Host "  $url"
+Write-Host "The screen stays awake while that picture is in front."
+Write-Host "Home or Back releases it, and the tablet uses its normal sleep timer again."
+Write-Host "Next time, tap the Camera icon. Run this wizard again when the address changes."
+exit 0

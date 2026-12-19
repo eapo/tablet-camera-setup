@@ -1,0 +1,4 @@
+*.apk binary
+*.exe binary
+*.dll binary
+*.keystore binary

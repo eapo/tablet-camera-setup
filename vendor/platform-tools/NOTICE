@@ -1,0 +1,18 @@
+adb, AdbWinApi.dll, and AdbWinUsbApi.dll
+
+These files are the Android Debug Bridge host tools from Android SDK
+platform-tools 37.0.0-14910828, included so this repository can talk to a
+tablet with no network connection.
+
+The Android Debug Bridge is part of the Android Open Source Project:
+https://android.googlesource.com/platform/packages/modules/adb
+
+The AOSP sources are licensed under the Apache License, Version 2.0.
+These are prebuilt binaries. To use a build of your own, replace the three
+files in this directory with adb.exe, AdbWinApi.dll, and AdbWinUsbApi.dll
+from a platform-tools package you trust. Keep the file names.
+
+SHA-256
+7035cf5ec7f99f7b5662a9f5395f9dccfc3b6fe42583d0b9550124a0c3496606  adb.exe
+8b83cbfdc6bbb20f79bd8d04f91eb2b94c09b5b0ce5ed311395e7ab8eb9c7e25  AdbWinApi.dll
+a22db4de3a89595733a3ad34299d7dcaf89dec0f72a20622c7157c55ce36d94d  AdbWinUsbApi.dll

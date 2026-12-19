@@ -1,0 +1,22 @@
+org.videolan.vlc.apk
+
+This is VideoLAN VLC for Android.
+
+  Package:     org.videolan.vlc
+  Version:     3.7.2 (versionCode 13070205)
+  minSdk:      17
+  Native code: armeabi-v7a
+  Label:       VLC
+
+Copyright (C) VideoLAN and VLC authors.
+License: GNU General Public License, version 2 or later.
+The license text is COPYING in this directory.
+
+This repository did not build this APK. The file is included so the setup
+wizard can install VLC with no network connection.
+
+Source code for VLC for Android:
+https://code.videolan.org/videolan/vlc-android
+
+SHA-256
+e8ff40c4a1ebc377ec32e22aec69b617c5b25677c1b4735c06b96322257f1aa8  org.videolan.vlc.apk
