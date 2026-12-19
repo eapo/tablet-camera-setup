@@ -3,3 +3,5 @@
 
 $LocalIp = "192.168.1.10"
 $LocalStreamPath = "/stream"
+# Leave empty. Setup.bat writes a token into local-defaults.ps1.
+$LocalToken = ""

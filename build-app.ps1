@@ -86,7 +86,10 @@ New-Item -ItemType Directory -Force -Path $Classes | Out-Null
 
 $sources = @(
     (Join-Path $Src "cam\shortcut\Open.java"),
-    (Join-Path $Src "cam\shortcut\Hold.java")
+    (Join-Path $Src "cam\shortcut\Play.java"),
+    (Join-Path $Src "cam\shortcut\Hold.java"),
+    (Join-Path $Src "cam\shortcut\Listen.java"),
+    (Join-Path $Src "cam\shortcut\Boot.java")
 )
 & $Javac --release 8 -classpath $AndroidJar -d $Classes @sources
 if ($LASTEXITCODE -ne 0) { Fail "javac failed." }

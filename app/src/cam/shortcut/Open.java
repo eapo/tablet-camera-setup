@@ -1,12 +1,19 @@
 package cam.shortcut;
 
 import android.app.Activity;
+import android.app.KeyguardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
 import android.util.Log;
+import android.view.Gravity;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.VideoView;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -18,18 +25,73 @@ public class Open extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        String url = streamUrl();
-        if (url == null) {
+        getWindow().addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                        | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+                        | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                        | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        startService(new Intent(this, Listen.class));
+        if (streamUrl() == null) {
             finish();
             return;
         }
         installShortcutOnce();
-        startService(new Intent(this, Hold.class));
-        Intent play = new Intent(Intent.ACTION_VIEW);
-        play.setClassName("org.videolan.vlc", "org.videolan.vlc.gui.video.VideoPlayerActivity");
-        play.setData(Uri.parse(url));
-        startActivity(play);
-        finish();
+        KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+        if (km.isKeyguardLocked() || km.inKeyguardRestrictedInputMode()) {
+            // The external player has no lock-screen flag, so a PIN stays
+            // in front of it. Draw the stream in this window instead.
+            playInPlace(streamUrl());
+            return;
+        }
+        Play.begin(this, new Runnable() {
+            @Override
+            public void run() {
+                finish();
+            }
+        });
+    }
+
+    private void playInPlace(final String url) {
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(0xFF000000);
+        final VideoView video = new VideoView(this);
+        frame.addView(video, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER));
+        setContentView(frame);
+        Intent hold = new Intent(this, Hold.class);
+        hold.putExtra("watch", getPackageName());
+        startService(hold);
+        Intent stop = new Intent(Play.STOP);
+        stop.setClassName(Play.VLC, Play.SERVICE);
+        try {
+            startService(stop);
+            Log.i(TAG, "vlc-stop");
+        } catch (RuntimeException ex) {
+            Log.i(TAG, "vlc-stop-failed");
+        }
+        new Handler().postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                video.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                    @Override
+                    public void onPrepared(MediaPlayer mp) {
+                        mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT);
+                        Log.i(TAG, "player-ready");
+                        video.start();
+                    }
+                });
+                video.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                    @Override
+                    public boolean onError(MediaPlayer mp, int what, int extra) {
+                        Log.i(TAG, "player-error");
+                        return true;
+                    }
+                });
+                video.setVideoURI(Uri.parse(url));
+            }
+        }, 1500L);
     }
 
     static String streamUrl() {

@@ -45,10 +45,18 @@ Setup.bat -Serial ABCDEF -Yes -Ip 192.168.1.10 -StreamPath /stream
 4. Pings the camera from the tablet.
 5. Installs `vendor\vlc\org.videolan.vlc.apk` when that package is missing. An existing VLC install is left as it is.
 6. Installs `app\Camera.apk` (package `cam.shortcut`).
-7. Writes the RTSP address to `/sdcard/camera/stream.txt`.
-8. Opens the Camera shortcut and checks that VLC is in front and the screen lock `cam:screen` is held.
+7. Writes the RTSP address to `/sdcard/camera/stream.txt` and a wake token to `/sdcard/camera/token.txt`.
+8. Asks the tablet to keep Wi-Fi connected while the screen is off.
+9. Turns on wireless adb until the next reboot, when this PC is connected by USB.
+10. Opens the Camera shortcut and checks that VLC is in front and the screen lock `cam:screen` is held.
 
-The shortcut reads one line from that file. The line has to start with `rtsp://`. When the file is missing or the line is unusable, the shortcut closes without opening a stream.
+The shortcut reads one line from `stream.txt`. The line has to start with `rtsp://`. When the file is missing or the line is unusable, the shortcut closes without opening a stream. A second open stops the player first, then starts it again, so the picture is created on a fresh surface. When the lock screen is up, the shortcut draws the stream in its own window, in front of the lock. Leaving that picture puts the lock back.
+
+## From another phone
+
+Automation (`com.jens.automation2`) can use the action **Make an HTTP request**. Point it at the address the wizard prints. The shortcut listens on port `8766` and wakes the screen only when the path matches the token in `/sdcard/camera/token.txt`. The listener starts at boot.
+
+The same wizard prints an `adb connect` command. That connection drops when the tablet reboots. The HTTP request does not. The token and the tablet address stay in the gitignored `devices` folder and in `local-defaults.ps1`. They are not part of this repository.
 
 Run the wizard again to point the icon at a different camera. That replaces `stream.txt` and opens the new address.
 
@@ -65,7 +73,7 @@ Windows USB drivers are left alone. This wizard expects the tablet to already sh
 
 ## Screen
 
-Tapping Camera starts VLC's video player on the stream. A small service in the shortcut takes a bright screen wake lock tagged `cam:screen`. While VLC is the front app, the lock is held. Leaving VLC releases the lock. The tablet's sleep timer stays as you set it.
+Tapping Camera while the tablet is unlocked starts VLC's video player on the stream. A wake from the lock screen draws the stream in the shortcut, because the external player stays behind a PIN. A small service takes a bright screen wake lock tagged `cam:screen`. While the picture is the front app, the lock is held. Leaving it releases the lock and the keyguard. The tablet's sleep timer stays as you set it.
 
 The first launch also asks the home screen to add a Camera shortcut. The app drawer icon is the reliable one tap.
 

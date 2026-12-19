@@ -19,12 +19,14 @@ $VlcApk = Join-Path $Root "vendor\vlc\org.videolan.vlc.apk"
 $CameraApk = Join-Path $Root "app\Camera.apk"
 $LocalIp = ""
 $LocalStreamPath = ""
+$LocalToken = ""
 $defaultsFile = Join-Path $Root "local-defaults.ps1"
 if (Test-Path -LiteralPath $defaultsFile) {
     . $defaultsFile
 }
 if (-not $PSBoundParameters.ContainsKey("Ip") -and $LocalIp) { $Ip = "$LocalIp".Trim() }
 if (-not $PSBoundParameters.ContainsKey("StreamPath") -and $LocalStreamPath) { $StreamPath = "$LocalStreamPath".Trim() }
+if ($LocalToken) { $LocalToken = "$LocalToken".Trim() }
 
 function Fail([string]$Message) {
     Write-Host ""
@@ -140,8 +142,14 @@ if ($Serial) {
 } elseif ($ready.Count -eq 1) {
     $chosen = $ready[0]
 } elseif ($Yes) {
-    $list = ($ready | ForEach-Object { $_.Serial }) -join ", "
-    Fail "More than one tablet is connected ($list). Re-run with -Serial."
+    $usb = @($ready | Where-Object { $_.Serial -notmatch ':' })
+    if ($usb.Count -eq 1) {
+        $chosen = $usb[0]
+        Write-Host "Using the USB connection. A wireless adb connection is also up."
+    } else {
+        $list = ($ready | ForEach-Object { $_.Serial }) -join ", "
+        Fail "More than one tablet is connected ($list). Re-run with -Serial."
+    }
 } else {
     Write-Host "Connected tablets:"
     for ($i = 0; $i -lt $ready.Count; $i++) {
@@ -155,6 +163,11 @@ if ($Serial) {
     $chosen = $ready[$n - 1]
 }
 $serial = $chosen.Serial
+
+# A wireless adb session beside USB makes shell commands on this tablet hang.
+foreach ($extra in @($ready | Where-Object { $_.Serial -ne $serial -and $_.Serial -match ':' })) {
+    Adb-Lines -Cmd @('disconnect', $extra.Serial) | Out-Null
+}
 
 function Prop([string]$Name) {
     $lines = Adb-Lines -Cmd @('-s', $serial, 'shell', 'getprop', $Name)
@@ -260,12 +273,55 @@ $utf8 = New-Object System.Text.UTF8Encoding $false
 $deviceTxt = "serial=$serial`r`nmodel=$model`r`nandroid=$release`r`nsdk=$sdkText`r`nabi=$abi`r`nstream=$url`r`n"
 [System.IO.File]::WriteAllText((Join-Path $noteDir "device.txt"), $deviceTxt, $utf8)
 
+if (-not $LocalToken) {
+    $alphabet = ([char[]]([char]'a'..[char]'z')) + ([char[]]([char]'0'..[char]'9'))
+    $chars = @()
+    for ($n = 0; $n -lt 24; $n++) {
+        $chars += $alphabet | Get-Random
+    }
+    $LocalToken = -join $chars
+    $tokenLine = '$LocalToken = "' + $LocalToken + '"'
+    if (-not (Test-Path -LiteralPath $defaultsFile)) {
+        [System.IO.File]::WriteAllText($defaultsFile, $tokenLine + "`r`n", $utf8)
+    } else {
+        [System.IO.File]::AppendAllText($defaultsFile, "`r`n" + $tokenLine + "`r`n", $utf8)
+    }
+}
+$localTokenFile = Join-Path $noteDir "token.txt"
+[System.IO.File]::WriteAllText($localTokenFile, $LocalToken + "`n", $utf8)
+
 Adb-Lines -Cmd @('-s', $serial, 'shell', 'mkdir', '/sdcard/camera') | Out-Null
 $push = Adb-Lines -Cmd @('-s', $serial, 'push', $localStream, '/sdcard/camera/stream.txt')
 $push | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { Fail "Could not copy the stream address onto the tablet." }
+$pushToken = Adb-Lines -Cmd @('-s', $serial, 'push', $localTokenFile, '/sdcard/camera/token.txt')
+$pushToken | ForEach-Object { Write-Host $_ }
+if ($LASTEXITCODE -ne 0) { Fail "Could not copy the wake token onto the tablet." }
+
+Adb-Lines -Cmd @('-s', $serial, 'shell', 'settings', 'put', 'global', 'wifi_sleep_policy', '2') | Out-Null
+
+$tabletIp = Prop "dhcp.wlan0.ipaddress"
+if ($serial -notmatch ':' -and $tabletIp) {
+    Write-Host "Turning on wireless adb. It drops after the tablet reboots."
+    # tcpip restarts the device adb server and sometimes does not return.
+    $tcp = Start-Process -FilePath $Adb -ArgumentList @('-s', $serial, 'tcpip', '5555') -PassThru -WindowStyle Hidden
+    if (-not $tcp.WaitForExit(8000)) {
+        try { $tcp.Kill() } catch {}
+    }
+    Start-Sleep -Seconds 2
+    $wifiSerial = "${tabletIp}:5555"
+    $connectOut = Adb-Lines -Cmd @('connect', $wifiSerial)
+    $connectOut | ForEach-Object { Write-Host $_ }
+    if (($connectOut -join "`n") -match 'connected to') {
+        # USB shell commands hang once wireless adb is also connected.
+        $serial = $wifiSerial
+    }
+}
+$trigger = "wake=http://${tabletIp}:8766/$LocalToken`r`nadb-connect=adb connect ${tabletIp}:5555`r`n"
+[System.IO.File]::WriteAllText((Join-Path $noteDir "trigger.txt"), $trigger, $utf8)
 
 Write-Host "Opening the stream."
+Adb-Lines -Cmd @('-s', $serial, 'shell', 'am', 'force-stop', 'org.videolan.vlc') | Out-Null
 $launch = Adb-Lines -Cmd @('-s', $serial, 'shell', 'am', 'start', '-n', 'cam.shortcut/.Open')
 $launch | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { Fail "Could not start the Camera app." }
@@ -295,4 +351,12 @@ Write-Host "  $url"
 Write-Host "The screen stays awake while that picture is in front."
 Write-Host "Home or Back releases it, and the tablet uses its normal sleep timer again."
 Write-Host "Next time, tap the Camera icon. Run this wizard again when the address changes."
+if ($tabletIp -and $LocalToken) {
+    Write-Host ""
+    Write-Host "From the other phone, Automation action Make an HTTP request:"
+    Write-Host "  http://${tabletIp}:8766/$LocalToken"
+    Write-Host "That address is also in $noteDir\trigger.txt on this PC."
+    Write-Host "Wireless adb, until the tablet reboots:"
+    Write-Host "  adb connect ${tabletIp}:5555"
+}
 exit 0
