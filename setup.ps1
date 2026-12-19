@@ -71,6 +71,43 @@ function Adb-Lines {
     return ,$lines.ToArray()
 }
 
+# adb disconnect and the first shell can sit forever when a wireless session
+# is open beside USB, or when the adb server is stuck. $null means it timed out.
+function Invoke-Adb {
+    param([Parameter(Mandatory = $true)][object[]]$Cmd, [int]$TimeoutMs = 8000)
+    $stamp = [guid]::NewGuid().ToString("n")
+    $outFile = Join-Path $env:TEMP "adb-out-$stamp.txt"
+    $errFile = Join-Path $env:TEMP "adb-err-$stamp.txt"
+    $proc = Start-Process -FilePath $Adb -ArgumentList $Cmd -PassThru -WindowStyle Hidden -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+    $finished = $proc.WaitForExit($TimeoutMs)
+    if (-not $finished) {
+        try { $proc.Kill() } catch {}
+        try { $proc.WaitForExit(2000) } catch {}
+        Remove-Item -LiteralPath $outFile, $errFile -Force -ErrorAction SilentlyContinue
+        return $null
+    }
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($file in @($outFile, $errFile)) {
+        if (-not (Test-Path -LiteralPath $file)) { continue }
+        foreach ($line in @(Get-Content -LiteralPath $file -ErrorAction SilentlyContinue)) {
+            if ($null -ne $line) { $lines.Add("$line") }
+        }
+        Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    }
+    return ,$lines.ToArray()
+}
+
+function Reset-AdbServer {
+    Write-Host "Restarting adb. Other programs using adb will disconnect until they start again."
+    Invoke-Adb -Cmd @('kill-server') -TimeoutMs 5000 | Out-Null
+    Get-Process -Name adb -ErrorAction SilentlyContinue | Where-Object {
+        $_.Path -and ($_.Path -ieq $Adb)
+    } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
+    $started = Invoke-Adb -Cmd @('start-server') -TimeoutMs 8000
+    if ($null -eq $started) { Fail "Could not restart adb." }
+}
+
 if ($PSVersionTable.PSVersion.Major -lt 5) {
     Fail "PowerShell 5 or newer is required."
 }
@@ -165,8 +202,33 @@ if ($Serial) {
 $serial = $chosen.Serial
 
 # A wireless adb session beside USB makes shell commands on this tablet hang.
+$stuck = $false
 foreach ($extra in @($ready | Where-Object { $_.Serial -ne $serial -and $_.Serial -match ':' })) {
-    Adb-Lines -Cmd @('disconnect', $extra.Serial) | Out-Null
+    $gone = Invoke-Adb -Cmd @('disconnect', $extra.Serial) -TimeoutMs 5000
+    if ($null -eq $gone) {
+        $stuck = $true
+        break
+    }
+}
+if ($stuck) { Reset-AdbServer }
+
+function Test-Shell {
+    $probe = Invoke-Adb -Cmd @('-s', $serial, 'shell', 'echo', 'ok') -TimeoutMs 8000
+    if ($null -eq $probe) { return $false }
+    return (($probe -join "`n") -match '(?m)^ok\s*$')
+}
+
+if (-not (Test-Shell)) {
+    if (-not $stuck) { Reset-AdbServer }
+    $back = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $back) {
+        $again = @(Get-DeviceRows | Where-Object { $_.Serial -eq $serial -and $_.State -eq "device" })
+        if ($again.Count -eq 1) { break }
+        Start-Sleep -Seconds 1
+    }
+    if (-not (Test-Shell)) {
+        Fail "The tablet did not answer adb. Unplug it, plug it back in, and run setup again."
+    }
 }
 
 function Prop([string]$Name) {
