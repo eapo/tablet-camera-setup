@@ -79,10 +79,17 @@ function Invoke-Adb {
     $outFile = Join-Path $env:TEMP "adb-out-$stamp.txt"
     $errFile = Join-Path $env:TEMP "adb-err-$stamp.txt"
     $proc = Start-Process -FilePath $Adb -ArgumentList $Cmd -PassThru -WindowStyle Hidden -RedirectStandardOutput $outFile -RedirectStandardError $errFile
-    $finished = $proc.WaitForExit($TimeoutMs)
-    if (-not $finished) {
+    # WaitForExit(milliseconds) ignores the limit in Windows PowerShell and waits forever.
+    $deadline = (Get-Date).AddMilliseconds($TimeoutMs)
+    while (-not $proc.HasExited -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 200
+    }
+    if (-not $proc.HasExited) {
         try { $proc.Kill() } catch {}
-        try { $proc.WaitForExit(2000) } catch {}
+        $killDeadline = (Get-Date).AddSeconds(2)
+        while (-not $proc.HasExited -and (Get-Date) -lt $killDeadline) {
+            Start-Sleep -Milliseconds 100
+        }
         Remove-Item -LiteralPath $outFile, $errFile -Force -ErrorAction SilentlyContinue
         return $null
     }
@@ -366,17 +373,30 @@ $tabletIp = Prop "dhcp.wlan0.ipaddress"
 if ($serial -notmatch ':' -and $tabletIp) {
     Write-Host "Turning on wireless adb. It drops after the tablet reboots."
     # tcpip restarts the device adb server and sometimes does not return.
+    # Process.WaitForExit(milliseconds) does not honor the timeout in Windows PowerShell.
     $tcp = Start-Process -FilePath $Adb -ArgumentList @('-s', $serial, 'tcpip', '5555') -PassThru -WindowStyle Hidden
-    if (-not $tcp.WaitForExit(8000)) {
+    $tcpDeadline = (Get-Date).AddSeconds(8)
+    while (-not $tcp.HasExited -and (Get-Date) -lt $tcpDeadline) {
+        Start-Sleep -Milliseconds 250
+    }
+    if (-not $tcp.HasExited) {
         try { $tcp.Kill() } catch {}
+        $killDeadline = (Get-Date).AddSeconds(2)
+        while (-not $tcp.HasExited -and (Get-Date) -lt $killDeadline) {
+            Start-Sleep -Milliseconds 100
+        }
     }
     Start-Sleep -Seconds 2
     $wifiSerial = "${tabletIp}:5555"
-    $connectOut = Adb-Lines -Cmd @('connect', $wifiSerial)
-    $connectOut | ForEach-Object { Write-Host $_ }
-    if (($connectOut -join "`n") -match 'connected to') {
-        # USB shell commands hang once wireless adb is also connected.
-        $serial = $wifiSerial
+    $connectOut = Invoke-Adb -Cmd @('connect', $wifiSerial) -TimeoutMs 8000
+    if ($null -eq $connectOut) {
+        Write-Host "Wireless adb did not connect. Continuing on USB."
+    } else {
+        $connectOut | ForEach-Object { Write-Host $_ }
+        if (($connectOut -join "`n") -match 'connected to') {
+            # USB shell commands hang once wireless adb is also connected.
+            $serial = $wifiSerial
+        }
     }
 }
 $trigger = "wake=http://${tabletIp}:8766/$LocalToken`r`nadb-connect=adb connect ${tabletIp}:5555`r`n"
